@@ -12,10 +12,10 @@ app.use(express.json());
 // ----------------------
 const redisClient = createClient({
   socket: {
-    host: "134.175.18.3",   // 本地就写 "127.0.0.1"
+    host: "134.175.18.3",  
     port: 6379
   },
-  password: "Nt@ls.com"  // 如果没设置密码可以删掉
+  password: "Nt@ls.com" 
 });
 
 redisClient.on("error", (err) => console.error("Redis 连接错误：", err));
@@ -31,26 +31,60 @@ console.log("Redis 已连接");
 const RED_PACKET_KEY = 'red_packet_list';
 const RECORD_KEY = 'red_packet_records'; // 记录已抢红包的用户
 
-// 初始化红包函数：生成 10 个红包存入 Redis
+// 初始化红包函数：生成红包存入 Redis
 async function initRedPackets() {
     try {
         // 1. 先清空旧的红包数据，防止重启叠加
         await redisClient.del(RED_PACKET_KEY);
-
-        const totalPackets = 10;
         const packets = [];
+        //  预生成 JSON 字符串
+        const money100 = JSON.stringify({ money: "100" });
+        const money50  = JSON.stringify({ money: "50" });
+        const money20  = JSON.stringify({ money: "20" });
+        const money10  = JSON.stringify({ money: "10" });
+        const money5   = JSON.stringify({ money: "5" });
+        const money1   = JSON.stringify({ money: "1" });
 
-        // 2. 生成 10 个随机金额 (1-100元) 的字符串
-        for (let i = 0; i < totalPackets; i++) {
-            const amount = Math.floor(Math.random() * 100) + 1;
-            packets.push(amount.toString()); // redis v4 建议存字符串
-        }
+        const textPacket1 = JSON.stringify({
+            text: "愿新年，胜旧年！祝大家在新的一年里，事业步步高，生活日日甜，与公司携手共创更辉煌的明天！"
+        });
+        const textPacket2 = JSON.stringify({
+            text: "汗水浇灌收获，实干笃定前行。 感谢每一位的辛勤付出，愿新岁继续乘风破浪，满载而归！"
+        });
+        const textPacket3 = JSON.stringify({
+            text: "健康是福，平安是喜。 祝各位同事及家人身体安康，万事顺意，愿温暖常伴左右！"
+        });
+        const textPacket4 = JSON.stringify({
+            text: "心有热爱，奔赴山海。 愿你在工作中持续发光，在生活中始终有光，前路皆坦途！"
+        });
+        const textPacket5 = JSON.stringify({
+            text: "奋斗的路上，你从不孤单。 感恩并肩作战的每一天，愿我们继续同心同行，共赢未来！"
+        });
+        const textPacket6 = JSON.stringify({
+            text: "愿努力皆有回响，付出皆得硕果。 祝新的一年升职加薪不是梦，理想生活触手可及！"
+        });
+        const textPacket7 = JSON.stringify({
+            text: "保持热爱，奔赴下一场热爱。 愿工作赋予你成就感，生活充满小确幸，四季皆精彩！"
+        });
 
+        // 用 push + 展开，避免 for 循环对象创建
+        packets.push(...Array(330).fill(textPacket1));
+        packets.push(money100);
+        packets.push(...Array(330).fill(textPacket2));
+        packets.push(money50, money50);
+        packets.push(...Array(330).fill(textPacket3));
+        packets.push(...Array(10).fill(money20));
+        packets.push(...Array(330).fill(textPacket4));
+        packets.push(...Array(20).fill(money10));
+        packets.push(...Array(330).fill(textPacket5));
+        packets.push(...Array(40).fill(money5));
+        packets.push(...Array(330).fill(textPacket6));
+        packets.push(...Array(200).fill(money1));
         // 3. 一次性推入 Redis List
         if (packets.length > 0) {
             // node-redis v4 的 lPush 支持直接传入数组
             await redisClient.lPush(RED_PACKET_KEY, packets);
-            console.log(`🧧 红包初始化完成：已生成 ${packets.length} 个红包存入 Redis: ${RED_PACKET_KEY}`);
+            console.log(`红包初始化完成：已生成 ${packets.length} 个红包存入 Redis: ${RED_PACKET_KEY}`);
         }
     } catch (err) {
         console.error("初始化红包失败:", err);
@@ -61,36 +95,63 @@ async function initRedPackets() {
 await initRedPackets();
 
 // 抢红包接口
-app.post('/api/claim', async (req, res) => {
-    const {redisData} = req.body;
-    try {
-        const money = await redisClient.lPop(RED_PACKET_KEY);
+const luaScript = `
+local len = redis.call('LLEN', KEYS[1])
+if len == 0 then
+    return nil
+end
+local index = math.random(0, len - 1)
+local value = redis.call('LINDEX', KEYS[1], index)
+redis.call('LSET', KEYS[1], index, '__DELETED__')
+redis.call('LREM', KEYS[1], 1, '__DELETED__')
+return value
+`;
 
-        if (money) {
-            const record = {
-                userName: redisData.userName,
-                amount: money,
-                timestamp: new Date().toLocaleString()
-            }
-            await redisClient.rPush(RECORD_KEY,JSON.stringify(record))
-            // 如果弹出了数据，说明抢到了
-            console.log(`用户${redisData.userName}抢到了红包: ${money}元`);
-            res.json({
-                success: true,
-                message: '恭喜发财！',
-                amount: money
-            });
-        } else {
-            // 如果返回 null，说明列表空了
-            res.json({
+app.post('/api/claim', async (req, res) => {
+    const { redisData } = req.body;
+
+    try {
+        const result = await redisClient.eval(luaScript, {
+            keys: [RED_PACKET_KEY],
+            arguments: []
+        });
+
+        if (!result) {
+            return res.json({
                 success: false,
-                message: '手慢了，红包被抢光啦！',
-                amount: 0
+                message: 'text',
+                textmessage:'手慢了，红包被抢光啦！'
             });
         }
-    } catch (error) {
-        console.error("抢红包出错:", error);
-        res.status(500).json({ success: false, message: '服务器开小差了' });
+
+        const packet = JSON.parse(result);
+
+        if (packet.money) {
+            const record = {
+                userName: redisData.userName,
+                amount: packet.money,
+                timestamp: new Date().toLocaleString()
+            };
+            await redisClient.rPush(RECORD_KEY, JSON.stringify(record));
+
+            return res.json({
+                success: true,
+                message: 'money',
+                amount: packet.money
+            });
+        }
+
+        if (packet.text) {
+            return res.json({
+                success: true,
+                message: 'text',
+                textmessage: packet.text
+            });
+        }
+
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ success: false, message: '服务器异常' });
     }
 });
 
@@ -159,6 +220,7 @@ redisSub.subscribe(TASK_CHANNEL, (message) => {
         }
     }
 });
+//开始下雨
 app.post("/api/admin/start-rain", async (req, res) => {
     try {
         await initRedPackets();
@@ -169,6 +231,7 @@ app.post("/api/admin/start-rain", async (req, res) => {
         res.status(500).send("红包初始化失败");
     }
 })
+//停止下雨
 app.post("/api/admin/stop-rain", async (req, res) => {
     try {
         await redisPub.publish(RED_CHANNEL, JSON.stringify("end"));
